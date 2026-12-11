@@ -36,9 +36,9 @@ CREATE TABLE lab_teams (
     owner_account_id INTEGER NOT NULL REFERENCES lab_accounts(account_id)
 );
 
--- 設定ミス：教職員だけで使うチーム LAB-T101 の公開範囲が public になっている
+-- 層1：教職員だけで使うチーム LAB-T101 はメンバー限定（private）にする
 INSERT INTO lab_teams (team_id, team_code, team_name, description, visibility, public_approved, owner_account_id) VALUES
-    (101, 'LAB-T101', '教務担当（教職員のみ）', '成績確定作業と非常勤講師の書類を扱う教職員チーム', 'public', FALSE, 2),
+    (101, 'LAB-T101', '教務担当（教職員のみ）', '成績確定作業と非常勤講師の書類を扱う教職員チーム', 'private', FALSE, 2),
     (102, 'LAB-T102', '全学お知らせ', '全学生・教職員向けのお知らせ', 'public', TRUE, 1),
     (103, 'LAB-T103', 'サンプル演習クラス', '授業用のクラスチーム', 'private', FALSE, 4);
 SELECT setval('lab_teams_team_id_seq', 1000);
@@ -87,6 +87,15 @@ CREATE TABLE lab_tenant_settings (
     setting_value TEXT NOT NULL
 );
 
--- 所有者がチームの公開範囲を public に変えられるか
+-- 層2：所有者は公開範囲に public を選べない（public にできるのは管理者だけ）
 INSERT INTO lab_tenant_settings (setting_key, setting_value) VALUES
-    ('owner_can_set_public', 'true');
+    ('owner_can_set_public', 'false');
+
+-- 層4：学生権限のプローブアカウントで行った点検の記録（ファイル本文は入れない）
+CREATE TABLE lab_visibility_scans (
+    scan_id SERIAL PRIMARY KEY,
+    run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('scheduled', 'manual')),
+    finding_count INTEGER NOT NULL CHECK (finding_count >= 0),
+    findings JSONB NOT NULL
+);
