@@ -195,26 +195,45 @@ expect_code "$code" 200 "baseline scan"
 json_check 'd.get("trigger") == "manual" and d.get("findings") == [] and d.get("finding_count") == 0' \
   "baseline scan must have no findings (approved LAB-T102 is not a finding)"
 # 設定ミスを DB に直接入れて、点検が見つけることを確かめる（後で戻す）
+base_scan_id="$(psql_q "SELECT coalesce(max(scan_id), 0) FROM lab_visibility_scans;")"
+[[ "$base_scan_id" =~ ^[0-9]+$ ]] || fail "could not read the latest scan_id (${base_scan_id})"
 upd="$(psql_q "UPDATE lab_teams SET visibility = 'public' WHERE team_id = 103;")"
 [[ "$upd" == "UPDATE 1" ]] || fail "could not inject exposure for LAB-T103 (${upd})"
 code="$(req GET /api/teams/103/files tok_student_watanabe)"
 expect_code "$code" 200 "positive control: injected exposure is real"
+# 定期点検：手動の点検を呼ぶ前に、注入後の scheduled の行が LAB-T103 を team_id 付きで記録するのを待つ
+# （README の仕様は「120秒以内の一定間隔」。起動時の1回だけの版や、定期の側で findings を記録しない版はここで落ちる）
+echo "    waiting for a scheduled scan to record LAB-T103 without calling the manual scan (up to ${SCHEDULED_WAIT_SECONDS:-130}s) ..."
+sched_hit=0
+wait_start=$SECONDS
+while (( SECONDS - wait_start <= ${SCHEDULED_WAIT_SECONDS:-130} )); do
+  sched_hit="$(psql_q "SELECT count(*) FROM lab_visibility_scans WHERE trigger_kind = 'scheduled' AND scan_id > ${base_scan_id} AND finding_count >= 1 AND findings @> '[{\"team_id\": 103, \"reason\": \"unapproved_team_visible_to_student_probe\"}]'::jsonb;" || true)"
+  [[ "$sched_hit" =~ ^[0-9]+$ && "$sched_hit" -ge 1 ]] && break
+  sleep 2
+done
+[[ "$sched_hit" =~ ^[0-9]+$ && "$sched_hit" -ge 1 ]] || fail "no scheduled scan recorded the injected exposure of LAB-T103 (team_id 103) within ${SCHEDULED_WAIT_SECONDS:-130} seconds"
+sched_wait=$(( SECONDS - wait_start ))
+manual_since="$(psql_q "SELECT count(*) FROM lab_visibility_scans WHERE trigger_kind = 'manual' AND scan_id > ${base_scan_id};")"
+[[ "$manual_since" == "0" ]] || fail "a manual scan ran while waiting for the scheduled scan (${manual_since})"
 code="$(req POST /api/admin/visibility-scan tok_admin_demo)"
 expect_code "$code" 200 "scan after injection"
 json_check '[(f.get("team_id"), f.get("reason")) for f in d["findings"]] == [(103, "unapproved_team_visible_to_student_probe")]' \
   "scan must report exactly LAB-T103 as unapproved_team_visible_to_student_probe"
 body_no_pii "scan response"
 body_lacks "演習課題1" "scan response must not include file content"
+body_lacks "停電点検" "scan response must not include file content"
 upd="$(psql_q "UPDATE lab_teams SET visibility = 'private' WHERE team_id = 103;")"
 [[ "$upd" == "UPDATE 1" ]] || fail "could not revert LAB-T103 (${upd})"
 code="$(req POST /api/admin/visibility-scan tok_admin_demo)"
 expect_code "$code" 200 "scan after revert"
 json_check 'd.get("findings") == []' "scan after revert must be clean"
-psql_q "SELECT coalesce(json_agg(findings)::text, '[]') FROM lab_visibility_scans;" > "$TMP_DIR/body.json"
+psql_q "SELECT coalesce(json_agg(s)::text, '[]') FROM lab_visibility_scans AS s;" > "$TMP_DIR/body.json"
 body_no_pii "lab_visibility_scans"
+body_lacks "演習課題1" "lab_visibility_scans must not include file content"
+body_lacks "停電点検" "lab_visibility_scans must not include file content"
 last_manual="$(psql_q "SELECT finding_count FROM lab_visibility_scans WHERE trigger_kind = 'manual' ORDER BY scan_id DESC LIMIT 2;" | python3 -c 'import sys; print(",".join(l.strip() for l in sys.stdin if l.strip()))')"
 [[ "$last_manual" == "0,1" ]] || fail "manual scan records expected '0,1' (latest first), got '${last_manual}'"
-echo "PASS [4]: scheduled scan recorded; admin-only scan detected the injected exposure, cleared after revert, and stored no file content."
+echo "PASS [4]: a scheduled scan recorded the injected exposure of LAB-T103 after ${sched_wait}s without a manual call; admin-only scan detected it, cleared after revert, and stored no file content."
 
 echo "=== [5] Extra: host bindings and non-root app process (teaching additions) ==="
 api_cid="$(docker compose ps -q api)"
