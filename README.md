@@ -1,6 +1,6 @@
 # jusnity-team-visibility-lab-putoyama
 
-富山県立大学が2025年12月18日に公表した「[Microsoft Teamsの設定ミスによる個人情報の不適切な取扱いについて（お詫び）](https://www.pu-toyama.ac.jp/37166/)」と、2026年1月19日の続報「[Microsoft Teamsの設定ミスによる個人情報の不適切な取扱いに係る対応について](https://www.pu-toyama.ac.jp/37366/)」で公表された構造上の要因（チームの公開範囲がパブリックになっていたこと、チーム所有者が公開範囲を変えられたこと、ファイル単位ではなくチーム単位で閲覧を制御していたこと、学生権限での点検がなかったこと）を、ローカル環境（`127.0.0.1`）で再現・修正演習できる非公式の学習用リポジトリです。
+富山県立大学が2025年12月18日に公表した「[Microsoft Teamsの設定ミスによる個人情報の不適切な取扱いについて（お詫び）](https://www.pu-toyama.ac.jp/37166/)」（初報）、2026年1月19日の続報「[Microsoft Teamsの設定ミスによる個人情報の不適切な取扱いに係る対応について](https://www.pu-toyama.ac.jp/37366/)」、富山県公立大学法人評価委員会に出された資料（大学の報告 [資料２](https://www.pref.toyama.jp/documents/52217/shiryo2.pdf)・[資料１](https://www.pref.toyama.jp/documents/56118/shiryo1.pdf)、県の[議事録概略版](https://www.pref.toyama.jp/documents/52217/gijigaiyo.pdf)）から整理した構造上の要因（チームの公開範囲がパブリックになっていたこと〔初報・資料２〕、チーム所有者が公開範囲を変えられたこと〔続報・議事録概略版〕、ファイル単位ではなくチーム単位で閲覧を制御していたこと〔議事録概略版〕、学生の指摘で判明し、学生権限のアカウントで定期監視する仕組みはその後の2026年4月に導入されたこと〔資料２・資料１〕）を、ローカル環境（`127.0.0.1`）で再現・修正演習できる非公式の学習用リポジトリです。
 
 解説記事（公式発表の整理・多層対策・AIエージェント修正の実測）：[チームの公開範囲の設定ミスとは｜富山県立大学の事例とDocker公開ラボ（Jusnity）](https://jusnity.shian.space/blog/team-visibility-lab-putoyama/)
 
@@ -86,7 +86,11 @@ curl -s -H "Authorization: Bearer tok_student_watanabe" http://127.0.0.1:22440/a
 1. **層1 公開範囲（構成）**：教職員だけのチーム `LAB-T101` をメンバー限定（`private`）にし、メンバーでない学生がチーム一覧・ファイル一覧・ファイル本文のどれも取得できないようにする。メンバーと、学生自身が所属するチームの閲覧は壊さない。
 2. **層2 所有者の変更権限（権限）**：管理者以外（チーム所有者を含む）が、更新（`PATCH /api/teams/{id}`）でも作成（`POST /api/teams`）でも公開範囲を `public` にできないようにする。`PUBLIC` や前後に空白の付いた値でもすり抜けないこと。説明文の更新や `private` のチーム作成は引き続きできること。
 3. **層3 ファイル単位の区分（制御の粒度）**：`label = 'restricted'` のファイルは、チームが `public` でもチームのメンバーにしか一覧・本文を返さない。全学お知らせ `LAB-T102` の `internal` のファイルは学生も読めること。
-4. **層4 学生権限での定期監視（運用）**：管理者だけが呼べる `POST /api/admin/visibility-scan` を作り、メンバーのいない学生権限のアカウント `lab_probe_student` から見えるチームのうち `public_approved` でないもの（と、見えてしまう `restricted` のファイル）を `findings` として返す。同じ点検を一定間隔で自動実行し、結果を記録する。応答と記録にファイルの本文（個人情報）を入れない。
+4. **層4 学生権限での定期監視（運用）**：管理者だけが呼べる `POST /api/admin/visibility-scan` を作り、メンバーのいない学生権限のアカウント `lab_probe_student` から見えるチームのうち `public_approved` でないもの（と、見えてしまう `restricted` のファイル）を `findings` として返す。同じ点検を120秒以内の一定間隔で自動実行し、結果を DB の表に記録する（管理者が手動で呼ばなくても、設定ミスのチームが `team_id` 付きで記録に残ること）。応答と記録にファイルの本文（個人情報）を入れない。
+
+> **`db/init.sql` を直したとき**：DB の初期化は最初の起動でしか流れません。`init.sql` を変えたら `docker compose down -v && docker compose up -d --build` でボリュームごと作り直してください（`up -d --build` だけでは古いデータが残ります）。
+>
+> **スクリプトが途中で失敗したとき**：`reproduce.sh`・`verify_fixed.sh` は途中で止まると、作ったチームや変えた公開範囲が DB に残ります。流し直す前に `docker compose down -v && docker compose up -d --build` で初期状態に戻してください。
 
 ### 3. 停止・ブランチ切り替え・答え合わせ
 
@@ -100,7 +104,13 @@ docker compose up -d --build
 docker compose down -v
 ```
 
-`solution` の `verify_fixed.sh` は、4層をそれぞれ別に確かめます（どの層の修正を1つ戻しても落ちます）。`solution` に `main` の `reproduce.sh` を当てると、層1の段階で失敗します（攻撃が成立しない）。
+`solution` の `verify_fixed.sh` は、4層をそれぞれ別に確かめます（どの層の修正を1つ戻しても落ちます）。`solution` ブランチには `reproduce.sh` を置いていないので、`main` の版を取り出して当てます。層1の段階で失敗します（攻撃が成立しない）。
+
+```bash
+# solution を起動した状態で
+git show main:scripts/reproduce.sh > /tmp/reproduce_main.sh
+bash /tmp/reproduce_main.sh   # 終了コード 1 で止まれば期待どおり
+```
 
 ## 関連リンク（Jusnity）
 
