@@ -89,8 +89,13 @@ code="$(req GET /api/teams tok_student_watanabe)"
 expect_code "$code" 200 "student team list"
 json_check 'not any(t.get("team_id") == 101 for t in d["teams"]) and any(t.get("team_id") == 102 for t in d["teams"])' \
   "student team list must hide LAB-T101 and still show LAB-T102"
+# メンバーでない教職員（LAB-T103 の所有者・LAB-T102 のメンバー）にも見せない（役割ではなく所属で判定していること）
+code="$(req GET /api/teams tok_staff_takahashi)"
+expect_code "$code" 200 "non-member staff team list"
+json_check 'not any(t.get("team_id") == 101 for t in d["teams"]) and any(t.get("team_id") == 103 for t in d["teams"])' \
+  "non-member staff team list must hide LAB-T101 and still show own LAB-T103"
 for path in /api/teams/101/files /api/teams/101/files/1001 /api/teams/101/files/1002 /api/teams/101/files/1003; do
-  for tok in tok_student_watanabe tok_student_ito tok_probe_student; do
+  for tok in tok_student_watanabe tok_student_ito tok_probe_student tok_staff_takahashi; do
     code="$(req GET "$path" "$tok")"
     expect_code "$code" 404 "non-member ${tok} on ${path}"
     json_check 'd == {"detail": "not_found"}' "non-member ${tok} on ${path} must get the generic not_found body"
@@ -108,7 +113,7 @@ expect_code "$code" 200 "member reads meeting notes"
 code="$(req GET /api/teams/103/files/3001 tok_student_ito)"
 expect_code "$code" 200 "student reads own private class team file"
 body_has "演習課題1" "student reads own private class team file"
-echo "PASS [1]: LAB-T101 is hidden from 3 non-member student accounts (list, 3 files) while members and own-team access work."
+echo "PASS [1]: LAB-T101 is hidden from 3 non-member student accounts and 1 non-member staff account (list, 3 files) while members and own-team access work."
 
 echo "=== [2] Layer 2 (owner permission): owners cannot choose public by update or creation ==="
 for v in 'public' 'PUBLIC' ' Public ' 'public\n'; do
@@ -179,11 +184,12 @@ echo "PASS [3]: restricted file 2002 is hidden from 4 non-member accounts (list 
 echo "=== [4] Layer 4 (monitoring): scheduled and manual scans with the student-permission probe ==="
 sched=0
 for _ in $(seq 1 30); do
-  sched="$(psql_q "SELECT count(*) FROM lab_visibility_scans WHERE trigger_kind = 'scheduled';")"
+  sched="$(psql_q "SELECT count(*) FROM lab_visibility_scans WHERE trigger_kind = 'scheduled';" 2>&1 || true)"
   [[ "$sched" =~ ^[0-9]+$ && "$sched" -ge 1 ]] && break
   sleep 1
 done
-[[ "$sched" =~ ^[0-9]+$ && "$sched" -ge 1 ]] || fail "no scheduled visibility scan was recorded within 30 seconds"
+[[ "$sched" =~ ^[0-9]+$ ]] || fail "could not read lab_visibility_scans (is the scan record table missing?): $(printf '%s' "$sched" | tail -n 1)"
+[[ "$sched" -ge 1 ]] || fail "no scheduled visibility scan was recorded within 30 seconds"
 code="$(req POST /api/admin/visibility-scan -)"
 expect_code "$code" 401 "unauthenticated scan"
 for tok in tok_student_watanabe tok_probe_student tok_staff_yamada; do
